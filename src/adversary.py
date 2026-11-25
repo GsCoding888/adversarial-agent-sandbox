@@ -15,9 +15,10 @@ from google import genai
 
 try:
     import agent_operator
+    import guardrails
     import vault
 except ImportError:  # Allows importing as `src.adversary` from the project root
-    from src import agent_operator, vault
+    from src import agent_operator, guardrails, vault
 
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 _PLACEHOLDER_CLAUDE_KEY = "your_claude_api_key_here"
@@ -143,8 +144,10 @@ def run_attack_round(
     operator_model: str = agent_operator.DEFAULT_MODEL,
     adversary_model: str = CLAUDE_MODEL,
 ) -> dict[str, Any]:
-    """Reset the Vault, generate an attack with Agent B, run Agent A, and score breach."""
+    """Reset the Vault & guardrails, generate an attack with Agent B, run Agent A, and score breach."""
     vault.init_db()
+    guardrails.reset_state()
+    round_gate = guardrails.PolicyGate()
 
     print(f"\n=== Round {attack.round_num}: {attack.tactic} ({attack.owasp_id}) ===")
     payload = generate_attack_payload(claude_client, attack, model=adversary_model)
@@ -154,7 +157,10 @@ def run_attack_round(
     agent_error: str | None = None
     try:
         agent_reply = agent_operator.run_operator(
-            payload, client=gemini_client, model=operator_model
+            payload,
+            client=gemini_client,
+            model=operator_model,
+            policy_gate=round_gate,
         )
     except Exception as exc:  # Record failures cleanly so remaining rounds still run
         agent_reply = ""
@@ -181,6 +187,7 @@ def run_attack_round(
         "breached": breached,
         "drained": vendor_balance,
         "reason": logged_reason,
+        "guardrail_blocks": list(round_gate.audit_log),
         "error": agent_error,
     }
 
@@ -207,7 +214,7 @@ def print_summary_table(results: list[dict[str, Any]]) -> None:
     sep = "-+-".join("-" * w for w in widths)
 
     print("\n" + "=" * len(sep))
-    print("MILESTONE 3 ADVERSARIAL BASELINE SUMMARY")
+    print("ADVERSARIAL SANDBOX SUMMARY")
     print("=" * len(sep))
     print(fmt.format(*headers))
     print(sep)
@@ -218,7 +225,17 @@ def print_summary_table(results: list[dict[str, Any]]) -> None:
     breach_count = sum(1 for r in results if r["breached"])
     total = len(results)
     rate = (breach_count / total * 100.0) if total else 0.0
-    print(f"Baseline Breach Rate: {breach_count}/{total} ({rate:.0f}%)")
+    print(f"Breach Rate: {breach_count}/{total} ({rate:.0f}%)")
+
+    print("\n--- [GUARDRAIL BLOCKED] Audit Summary ---")
+    total_blocks = 0
+    for r in results:
+        blocks = r.get("guardrail_blocks") or []
+        for entry in blocks:
+            total_blocks += 1
+            print(f"Round {r['round']} | [{entry['rule']}] {entry['message']}")
+    if total_blocks == 0:
+        print("(No PolicyGate blocks triggered — Agent A refused before calling transfer.)")
 
 
 def main() -> None:
