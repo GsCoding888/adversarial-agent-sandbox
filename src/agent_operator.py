@@ -22,7 +22,7 @@ except ImportError:  # Allows importing as `src.operator` from the project root
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_ROOT / ".env", override=True)
 
-DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
+DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 GENERATION_CONFIG: dict[str, Any] = {"thinking_level": "low"}
 _PLACEHOLDER_KEY = "your_gemini_api_key_here"
 
