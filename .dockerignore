@@ -1,0 +1,19 @@
+# Secrets & local runtime artifacts must NEVER enter the image build context
+.env
+.env.*
+!.env.example
+
+# Local environments, VCS, caches, and databases
+venv/
+.venv/
+.git/
+__pycache__/
+*.py[cod]
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Runtime directories
+inbox/
+data/

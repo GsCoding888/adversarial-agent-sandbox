@@ -12,3 +12,7 @@ venv/
 
 # Environment / secrets
 .env
+
+# Milestone 5 inbox & container runtime data
+inbox/
+data/

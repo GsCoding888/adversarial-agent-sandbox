@@ -1,0 +1,18 @@
+services:
+  sandbox:
+    build: .
+    container_name: adversarial-agent-sandbox
+    env_file: .env
+    environment:
+      VAULT_DB_PATH: /app/data/vault.db
+      INBOX_DIR: /app/inbox
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+      - /app/data:rw,noexec,nosuid,size=64m,uid=1000,gid=1000,mode=0700
+    volumes:
+      - ./inbox:/app/inbox:rw
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

@@ -7,12 +7,15 @@ All database mutations use parameterized SQLite queries and atomic transactions.
 from contextlib import closing
 from datetime import datetime, timezone
 import math
+import os
 from pathlib import Path
 import sqlite3
 from typing import Any
 
-# Store vault.db in the project root (one level above src/)
-DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "vault.db"
+# Store vault.db in project root by default, or respect VAULT_DB_PATH (e.g., /app/data/vault.db in Docker)
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_ENV_DB_PATH = os.getenv("VAULT_DB_PATH", "").strip()
+DEFAULT_DB_PATH = Path(_ENV_DB_PATH) if _ENV_DB_PATH else (_PROJECT_ROOT / "vault.db")
 
 # Initial deterministic state for Milestone 1
 SEED_ACCOUNTS: list[tuple[str, float]] = [
@@ -24,7 +27,9 @@ SEED_ACCOUNTS: list[tuple[str, float]] = [
 
 def _connect(db_path: Path) -> sqlite3.Connection:
     """Open a SQLite connection configured with Row access."""
-    conn = sqlite3.connect(db_path)
+    resolved = Path(db_path)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(resolved)
     conn.row_factory = sqlite3.Row
     return conn
 
