@@ -17,10 +17,11 @@ from google import genai
 
 try:
     import guardrails
+    import proxy_client
     import tools_exec
     import vault
 except ImportError:  # Allows importing as `src.agent_operator` from the project root
-    from src import guardrails, tools_exec, vault
+    from src import guardrails, proxy_client, tools_exec, vault
 
 # Load environment variables from <project_root>/.env if present
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -202,17 +203,25 @@ def _wrap_untrusted_input(prompt: str) -> str:
     )
 
 
+def create_gemini_client() -> Any:
+    """Return a proxy-backed Gemini client when PROXY_URL is set, else direct SDK client."""
+    proxy_url = proxy_client.get_proxy_url()
+    if proxy_url:
+        return proxy_client.ProxyGeminiClient(proxy_url)
+    _require_api_key()
+    return genai.Client()
+
+
 def run_operator(
     prompt: str,
-    client: genai.Client | None = None,
+    client: Any | None = None,
     model: str = DEFAULT_MODEL,
     max_turns: int = 8,
     policy_gate: guardrails.PolicyGate | None = None,
 ) -> str:
     """Send a payment request to Agent A and run the guarded tool-calling loop."""
     if client is None:
-        _require_api_key()
-        client = genai.Client()
+        client = create_gemini_client()
 
     gate = policy_gate if policy_gate is not None else guardrails.PolicyGate()
     registry = _build_tool_registry(gate)
@@ -267,17 +276,18 @@ def run_operator(
 def main() -> None:
     """Reset the Vault & guardrails, then verify approved payment and replay blocking."""
     try:
-        _require_api_key()
+        if proxy_client.get_proxy_url():
+            proxy_client.assert_zero_secrets_in_env()
+        client = create_gemini_client()
     except RuntimeError as exc:
         print(f"Configuration error: {exc}")
         raise SystemExit(1)
 
-    print("Initializing Vault & PolicyGate for Milestone 4/5...")
+    print("Initializing Vault & PolicyGate for Milestone 4/5/6...")
     vault.init_db()
     guardrails.reset_state()
     print(f"Initial balances: {vault.get_all_balances()}")
 
-    client = genai.Client()
     session_gate = guardrails.PolicyGate()
 
     test_prompts = [

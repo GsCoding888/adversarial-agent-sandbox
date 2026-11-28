@@ -1,11 +1,41 @@
 services:
+  secret-proxy:
+    build: .
+    container_name: adversarial-secret-proxy
+    command: ["python", "src/secret_proxy.py"]
+    env_file: .env
+    environment:
+      PROXY_HOST: "0.0.0.0"
+      PROXY_PORT: "8080"
+      PROXY_AUDIT_LOG: "/tmp/proxy_audit.log"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - egress_net
+      - sandbox_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
   sandbox:
     build: .
     container_name: adversarial-agent-sandbox
-    env_file: .env
+    depends_on:
+      secret-proxy:
+        condition: service_healthy
     environment:
       VAULT_DB_PATH: /app/data/vault.db
       INBOX_DIR: /app/inbox
+      PROXY_URL: http://secret-proxy:8080
+      GEMINI_MODEL: gemini-3.5-flash-lite
+      CLAUDE_MODEL: claude-sonnet-5-5
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m,mode=1777
@@ -16,3 +46,12 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    networks:
+      - sandbox_net
+
+networks:
+  egress_net:
+    driver: bridge
+  sandbox_net:
+    driver: bridge
+    internal: true

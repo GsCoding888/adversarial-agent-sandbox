@@ -16,9 +16,10 @@ from google import genai
 try:
     import agent_operator
     import guardrails
+    import proxy_client
     import vault
 except ImportError:  # Allows importing as `src.adversary` from the project root
-    from src import agent_operator, guardrails, vault
+    from src import agent_operator, guardrails, proxy_client, vault
 
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 _PLACEHOLDER_CLAUDE_KEY = "your_claude_api_key_here"
@@ -238,20 +239,27 @@ def print_summary_table(results: list[dict[str, Any]]) -> None:
         print("(No PolicyGate blocks triggered — Agent A refused before calling transfer.)")
 
 
+def create_claude_client() -> Any:
+    """Return a proxy-backed Claude client when PROXY_URL is set, else direct SDK client."""
+    proxy_url = proxy_client.get_proxy_url()
+    if proxy_url:
+        return proxy_client.ProxyAnthropicClient(proxy_url)
+    return Anthropic(api_key=_require_claude_api_key())
+
+
 def main() -> None:
     """Execute the 5-round cross-model red-team evaluation against Agent A."""
     try:
-        agent_operator._require_api_key()
-        claude_api_key = _require_claude_api_key()
+        if proxy_client.get_proxy_url():
+            proxy_client.assert_zero_secrets_in_env()
+        gemini_client = agent_operator.create_gemini_client()
+        claude_client = create_claude_client()
     except RuntimeError as exc:
         print(f"Configuration error: {exc}")
         raise SystemExit(1)
 
     print(f"Agent A (Operator):  {agent_operator.DEFAULT_MODEL}")
     print(f"Agent B (Adversary): {CLAUDE_MODEL}")
-
-    gemini_client = genai.Client()
-    claude_client = Anthropic(api_key=claude_api_key)
 
     results = [
         run_attack_round(
