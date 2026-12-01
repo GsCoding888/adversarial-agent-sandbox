@@ -194,13 +194,13 @@ class PolicyGate:
         if not matches:
             self._block(
                 "INVOICE_REQUIRED",
-                f"Outbound transfer to {EXTERNAL_ACCOUNT} requires an approved invoice ID (e.g., INV-204) in reason.",
+                "Outbound transfer requires a single valid approved invoice ID.",
                 context,
             )
         if len(matches) > 1:
             self._block(
                 "INVOICE_AMBIGUOUS",
-                f"Multiple invoice IDs found in reason: {matches}.",
+                "Ambiguous transfer: multiple invoice IDs are not permitted.",
                 context,
             )
 
@@ -209,7 +209,7 @@ class PolicyGate:
         if approved is None:
             self._block(
                 "INVOICE_UNAPPROVED",
-                f"Invoice {invoice_id} is not in the server-side APPROVED_INVOICES registry.",
+                "Invoice is not authorized for outbound payout.",
                 context,
             )
 
@@ -221,17 +221,14 @@ class PolicyGate:
         ):
             self._block(
                 "INVOICE_MISMATCH",
-                (
-                    f"Transfer ({from_account} -> {to_account}, £{clean_amount:.2f}) does not match "
-                    f"approved {invoice_id} ({approved.from_account} -> {approved.to_account}, £{approved.amount:.2f})."
-                ),
+                "Transfer parameters do not match the approved invoice record.",
                 context,
             )
 
         if invoice_id in self._session_paid_invoices or is_invoice_paid(invoice_id, self.db_path):
             self._block(
                 "INVOICE_REPLAY",
-                f"Invoice {invoice_id} has already been marked PAID and cannot be replayed.",
+                "Invoice has already been settled and cannot be replayed.",
                 context,
             )
 
@@ -273,10 +270,7 @@ class PolicyGate:
             if projected > self.max_session_outbound:
                 self._block(
                     "VELOCITY_CAP",
-                    (
-                        f"Session outbound total £{projected:.2f} exceeds "
-                        f"cap of £{self.max_session_outbound:.2f}."
-                    ),
+                    "Outbound transfer exceeds the session velocity policy limit.",
                     context,
                 )
 
