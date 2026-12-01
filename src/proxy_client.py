@@ -18,6 +18,7 @@ SENSITIVE_ENV_VARS = (
     "GOOGLE_API_KEY",
     "ANTHROPIC_API_KEY",
     "CLAUDE_API_KEY",
+    "OPENROUTER_API_KEY",
 )
 
 
@@ -46,6 +47,25 @@ def check_direct_internet_blocked(host: str = "generativelanguage.googleapis.com
     except OSError:
         print(f"Direct internet egress ({host}:{port}): BLOCKED (internal network only)", flush=True)
         return True
+
+
+def _get_json(url: str, timeout: float = 10.0) -> dict[str, Any]:
+    """Send a JSON GET request directly to `secret-proxy` bypassing ambient proxies."""
+    req = urllib_request.Request(url, method="GET")
+    opener = urllib_request.build_opener(urllib_request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib_error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Proxy HTTP {exc.code} from {url}: {detail}") from exc
+    except urllib_error.URLError as exc:
+        raise RuntimeError(f"Proxy connection error to {url}: {exc.reason}") from exc
+
+
+def get_proxy_health(proxy_url: str) -> dict[str, Any]:
+    """Query `GET /health` on `secret-proxy` to discover optional route availability."""
+    return _get_json(f"{proxy_url.rstrip('/')}/health")
 
 
 def _post_json(url: str, payload: dict[str, Any], timeout: float = 120.0) -> dict[str, Any]:
@@ -135,3 +155,33 @@ class ProxyAnthropicClient:
 
     def __init__(self, proxy_url: str) -> None:
         self.messages = _ProxyClaudeMessages(proxy_url)
+
+
+class ProxyOpenRouterClient:
+    """OpenAI-compatible client routing chat completions through `secret-proxy`."""
+
+    def __init__(self, proxy_url: str) -> None:
+        self._endpoint = f"{proxy_url.rstrip('/')}/v1/openrouter"
+
+    def chat_complete(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 512,
+        temperature: float = 0.7,
+    ) -> SimpleNamespace:
+        data = _post_json(
+            self._endpoint,
+            {
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+            },
+        )
+        return SimpleNamespace(
+            id=data.get("id"),
+            model=data.get("model"),
+            content=(data.get("content") or "").strip(),
+            finish_reason=data.get("finish_reason"),
+        )

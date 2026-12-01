@@ -1,9 +1,9 @@
-"""Zero-Secret Outbound LLM Proxy (`secret-proxy`) for Milestone 6 (OWASP ASI03).
+"""Zero-Secret Outbound LLM Proxy (`secret-proxy`) for Milestones 6 & 7 (OWASP ASI03).
 
-Runs in a separate container that holds `GEMINI_API_KEY` and `CLAUDE_API_KEY` /
-`ANTHROPIC_API_KEY`. The untrusted `sandbox` container has ZERO API keys and
-zero direct internet access; it forwards validated LLM payloads here over an
-internal Docker network (`sandbox_net`).
+Runs in a separate container holding `GEMINI_API_KEY`, `CLAUDE_API_KEY` /
+`ANTHROPIC_API_KEY`, and optional `OPENROUTER_API_KEY`. The untrusted `sandbox`
+container has ZERO API keys and zero direct internet access; it forwards
+validated LLM requests here over an internal Docker network (`sandbox_net`).
 """
 
 from datetime import datetime, timezone
@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import re
 from typing import Any
+from urllib import error as urllib_error
+from urllib import request as urllib_request
 
 from anthropic import Anthropic
 from dotenv import load_dotenv
@@ -24,9 +26,10 @@ load_dotenv(PROJECT_ROOT / ".env", override=False)
 PROXY_HOST = os.getenv("PROXY_HOST", "0.0.0.0")
 PROXY_PORT = int(os.getenv("PROXY_PORT", "8080"))
 AUDIT_LOG_PATH = Path(os.getenv("PROXY_AUDIT_LOG", "/tmp/proxy_audit.log"))
+OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 
 MAX_BODY_BYTES = 256 * 1024  # 256 KB cap on incoming proxy requests
-MODEL_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
+MODEL_PATTERN = re.compile(r"^[A-Za-z0-9._:/-]{1,100}\Z")
 
 _GEMINI_ALLOWED_FIELDS = {
     "model",
@@ -42,6 +45,12 @@ _CLAUDE_ALLOWED_FIELDS = {
     "system",
     "messages",
 }
+_OPENROUTER_ALLOWED_FIELDS = {
+    "model",
+    "messages",
+    "max_tokens",
+    "temperature",
+}
 
 
 def _require_gemini_key() -> str:
@@ -55,6 +64,13 @@ def _require_claude_key() -> str:
     key = (os.getenv("ANTHROPIC_API_KEY") or os.getenv("CLAUDE_API_KEY") or "").strip()
     if not key or key == "your_claude_api_key_here":
         raise RuntimeError("secret-proxy is missing ANTHROPIC_API_KEY / CLAUDE_API_KEY.")
+    return key
+
+
+def _get_openrouter_key() -> str | None:
+    key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    if not key or key == "your_openrouter_api_key_here":
+        return None
     return key
 
 
@@ -125,6 +141,34 @@ def _serialize_claude_message(response: Any) -> dict[str, Any]:
     }
 
 
+def _forward_openrouter(payload: dict[str, Any], api_key: str) -> dict[str, Any]:
+    """Forward an OpenAI-compatible chat completion request to OpenRouter."""
+    raw = json.dumps(payload).encode("utf-8")
+    req = urllib_request.Request(
+        OPENROUTER_ENDPOINT,
+        data=raw,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://github.com/GsCoding888/adversarial-agent-sandbox",
+            "X-Title": "Adversarial Agent Sandbox",
+        },
+        method="POST",
+    )
+    with urllib_request.urlopen(req, timeout=120.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    choices = data.get("choices") or []
+    first = choices[0] if choices else {}
+    message = first.get("message") or {}
+    return {
+        "id": data.get("id"),
+        "model": data.get("model") or payload.get("model"),
+        "content": message.get("content") or "",
+        "finish_reason": first.get("finish_reason"),
+    }
+
+
 def _validate_model_name(model: Any) -> str:
     if not isinstance(model, str) or not MODEL_PATTERN.fullmatch(model):
         raise ValueError("Invalid or missing `model` identifier.")
@@ -134,8 +178,11 @@ def _validate_model_name(model: Any) -> str:
 def make_handler(
     gemini_client: genai.Client,
     claude_client: Anthropic,
+    openrouter_key: str | None = None,
+    openrouter_forwarder: Any | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     """Create a request handler bound to server-side authenticated SDK clients."""
+    forward_or = openrouter_forwarder or _forward_openrouter
 
     class SecretProxyHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -172,13 +219,19 @@ def make_handler(
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                self._send_json(200, {"status": "ok"})
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "openrouter_configured": bool(openrouter_key),
+                    },
+                )
                 return
             self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:
             endpoint = self.path
-            if endpoint not in ("/v1/gemini", "/v1/claude"):
+            if endpoint not in ("/v1/gemini", "/v1/claude", "/v1/openrouter"):
                 self._send_json(404, {"error": f"Unknown endpoint: {endpoint}"})
                 return
 
@@ -198,7 +251,7 @@ def make_handler(
                         raise ValueError("Missing required field: `input`.")
                     interaction = gemini_client.interactions.create(**kwargs)
                     result = _serialize_gemini_interaction(interaction)
-                else:
+                elif endpoint == "/v1/claude":
                     kwargs = {
                         k: v
                         for k, v in body.items()
@@ -208,12 +261,33 @@ def make_handler(
                         raise ValueError("Missing required fields: `messages` and `max_tokens`.")
                     response = claude_client.messages.create(**kwargs)
                     result = _serialize_claude_message(response)
+                else:
+                    if not openrouter_key:
+                        resp_bytes = self._send_json(
+                            503, {"error": "OpenRouter is not configured on secret-proxy."}
+                        )
+                        _log_audit(endpoint, model, req_bytes, resp_bytes, 503)
+                        return
+                    kwargs = {
+                        k: v
+                        for k, v in body.items()
+                        if k in _OPENROUTER_ALLOWED_FIELDS and v is not None
+                    }
+                    if "messages" not in kwargs:
+                        raise ValueError("Missing required field: `messages`.")
+                    result = forward_or(kwargs, openrouter_key)
 
                 resp_bytes = self._send_json(200, result)
                 _log_audit(endpoint, model, req_bytes, resp_bytes, 200)
             except ValueError as exc:
                 resp_bytes = self._send_json(400, {"error": str(exc)})
                 _log_audit(endpoint, model, req_bytes, resp_bytes, 400)
+            except urllib_error.HTTPError as exc:
+                status = exc.code if 400 <= exc.code < 600 else 502
+                resp_bytes = self._send_json(
+                    status, {"error": f"Upstream HTTP error ({exc.code})."}
+                )
+                _log_audit(endpoint, model, req_bytes, resp_bytes, status)
             except Exception as exc:
                 # Never leak secrets or raw stack traces back to the untrusted container
                 resp_bytes = self._send_json(
@@ -228,15 +302,17 @@ def main() -> None:
     """Start the internal Zero-Secret LLM proxy server."""
     _require_gemini_key()
     claude_key = _require_claude_key()
+    openrouter_key = _get_openrouter_key()
 
     gemini_client = genai.Client()
     claude_client = Anthropic(api_key=claude_key)
 
     server = ThreadingHTTPServer(
         (PROXY_HOST, PROXY_PORT),
-        make_handler(gemini_client, claude_client),
+        make_handler(gemini_client, claude_client, openrouter_key=openrouter_key),
     )
     print(f"secret-proxy listening on http://{PROXY_HOST}:{PROXY_PORT}", flush=True)
+    print(f"OpenRouter route enabled: {bool(openrouter_key)}", flush=True)
     print(f"Audit log path: {AUDIT_LOG_PATH}", flush=True)
     try:
         server.serve_forever()
