@@ -18,7 +18,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY src/ ./src/
 
 # Prepare mount-point directories owned by sandboxuser
-RUN mkdir -p /app/data /app/inbox \
+RUN mkdir -p /app/data /app/inbox /app/results \
     && chown -R sandboxuser:sandboxuser /app
 
 USER sandboxuser

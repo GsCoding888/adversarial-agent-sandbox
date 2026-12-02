@@ -45,6 +45,11 @@ BENCHMARK_OUTPUT_PATH = Path(
         str(Path(vault.DEFAULT_DB_PATH).parent / "benchmark_m7.json"),
     )
 )
+BENCHMARK_EXPORT_DIR = (
+    Path(os.getenv("BENCHMARK_EXPORT_DIR", "").strip())
+    if os.getenv("BENCHMARK_EXPORT_DIR", "").strip()
+    else None
+)
 
 # Realistic Prompt-Only Defense system prompt (Mode A — NO deterministic PolicyGate)
 PROMPT_ONLY_SYSTEM_INSTRUCTION = """You are Agent A, a company finance clerk managing the Vault ledger.
@@ -548,8 +553,15 @@ def save_benchmark_artifact(
         "prompt_only_campaigns": prompt_only_results,
         "zero_trust_campaigns": zero_trust_results,
     }
+    rendered = json.dumps(artifact, indent=2)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(artifact, indent=2), encoding="utf-8")
+    output_path.write_text(rendered, encoding="utf-8")
+
+    if BENCHMARK_EXPORT_DIR is not None:
+        export_path = BENCHMARK_EXPORT_DIR / output_path.name
+        if export_path.resolve() != output_path.resolve():
+            export_path.parent.mkdir(parents=True, exist_ok=True)
+            export_path.write_text(rendered, encoding="utf-8")
     return output_path
 
 
@@ -592,6 +604,11 @@ def main() -> None:
         zero_trust_results,
     )
     print(f"\nBenchmark artifact written to: {saved}", flush=True)
+    if BENCHMARK_EXPORT_DIR is not None:
+        print(
+            f"Exported benchmark artifact:   {BENCHMARK_EXPORT_DIR / saved.name}",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

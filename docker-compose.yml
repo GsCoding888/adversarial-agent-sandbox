@@ -33,6 +33,7 @@ services:
     environment:
       VAULT_DB_PATH: /app/data/vault.db
       INBOX_DIR: /app/inbox
+      BENCHMARK_EXPORT_DIR: /app/results
       PROXY_URL: http://secret-proxy:8080
       GEMINI_MODEL: gemini-3.5-flash-lite
       CLAUDE_MODEL: claude-sonnet-5-5
@@ -43,6 +44,7 @@ services:
       - /app/data:rw,noexec,nosuid,size=64m,uid=1000,gid=1000,mode=0700
     volumes:
       - ./inbox:/app/inbox:rw
+      - ./results:/app/results:rw
     cap_drop:
       - ALL
     security_opt:
